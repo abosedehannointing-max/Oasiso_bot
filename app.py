@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 import logging
@@ -33,20 +34,17 @@ TOKEN = os.environ.get("BOT_TOKEN")
 if not TOKEN:
     raise ValueError("No BOT_TOKEN found in environment variables")
 
-# Store user images temporarily (in production, consider Redis)
-# Structure: {user_id: [list_of_file_ids]}
+# Store user images temporarily
 user_images = {}
 
 # Helper function to download image from Telegram
 async def download_image(file_id, bot):
     """Download image from Telegram and return as PIL Image"""
     file = await bot.get_file(file_id)
-    # Download to memory
     image_bytes = BytesIO()
     await file.download_to_memory(image_bytes)
     image_bytes.seek(0)
     
-    # Open with PIL
     img = Image.open(image_bytes)
     
     # Convert RGBA to RGB (for PNG with transparency)
@@ -62,14 +60,12 @@ async def download_image(file_id, bot):
 # Helper function to create PDF from images
 def create_pdf_from_images(images, output_path):
     """Create PDF file from list of PIL Images"""
-    # Convert PIL Images to bytes for img2pdf
     image_bytes_list = []
     for img in images:
         img_byte_arr = BytesIO()
         img.save(img_byte_arr, format='JPEG', quality=95)
         image_bytes_list.append(img_byte_arr.getvalue())
     
-    # Create PDF
     with open(output_path, 'wb') as f:
         f.write(img2pdf.convert(image_bytes_list))
 
@@ -109,24 +105,19 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     
-    # Get image file_id
     if update.message.photo:
-        # Photo sent (compressed)
         file_id = update.message.photo[-1].file_id
     elif update.message.document and update.message.document.mime_type.startswith('image/'):
-        # Image sent as document
         file_id = update.message.document.file_id
     else:
         await update.message.reply_text("Please send an image file (JPG, PNG, JPEG)")
         return
     
-    # Store the file_id
     if user_id not in user_images:
         user_images[user_id] = []
     
     user_images[user_id].append(file_id)
     
-    # Show keyboard with options
     keyboard = [
         [InlineKeyboardButton("📄 Generate PDF", callback_data="generate")],
         [InlineKeyboardButton("🗑 Clear All", callback_data="clear")]
@@ -156,18 +147,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("🔄 Processing your images... Please wait.")
         
         try:
-            # Download all images
             images = []
             for file_id in user_images[user_id]:
                 img = await download_image(file_id, context.bot)
                 images.append(img)
             
-            # Create PDF in temp file
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
                 create_pdf_from_images(images, tmp.name)
                 tmp_path = tmp.name
             
-            # Send PDF back to user
             with open(tmp_path, 'rb') as pdf_file:
                 await context.bot.send_document(
                     chat_id=user_id,
@@ -176,7 +164,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     caption=f"✅ Here's your PDF with {len(images)} page(s)!"
                 )
             
-            # Cleanup
             os.unlink(tmp_path)
             user_images[user_id] = []
             
@@ -192,15 +179,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_images[user_id] = []
         await query.edit_message_text("🗑 All images cleared. Send me new images to create a PDF.")
 
-# Handle plain text messages (excluding commands)
+# Handle plain text messages
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Please send me images (photos or image files).\n\n"
         "Use /start to see available commands."
     )
 
+# ========== FIXED MAIN FUNCTION FOR PYTHON 3.14 ==========
 def main():
-    """Start the bot"""
+    """Start the bot with proper asyncio handling for Python 3.14"""
     # Create application
     application = Application.builder().token(TOKEN).build()
     
@@ -213,9 +201,39 @@ def main():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     application.add_handler(CallbackQueryHandler(handle_callback))
     
-    # Start bot (polling mode - simpler for Render)
-    print("🤖 Bot is starting...")
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    # IMPORTANT: Use asyncio.run() with a new event loop for Python 3.14
+    async def run_bot():
+        # Initialize the application
+        await application.initialize()
+        await application.start()
+        
+        # Start polling
+        await application.updater.start_polling()
+        
+        # Keep the bot running
+        try:
+            while True:
+                await asyncio.sleep(3600)  # Sleep for an hour
+        except asyncio.CancelledError:
+            pass
+        finally:
+            await application.updater.stop()
+            await application.stop()
+            await application.shutdown()
+    
+    # Run the async function
+    asyncio.run(run_bot())
 
 if __name__ == "__main__":
+    # Start Flask in a separate thread for health checks
+    from threading import Thread
+    
+    def run_flask():
+        port = int(os.environ.get("PORT", 5000))
+        app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
+    
+    flask_thread = Thread(target=run_flask, daemon=True)
+    flask_thread.start()
+    
+    # Start the bot
     main()

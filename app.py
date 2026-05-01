@@ -3,7 +3,7 @@ import os
 import tempfile
 import logging
 from io import BytesIO
-from pathlib import Path
+from threading import Thread
 
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -22,12 +22,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Flask app for Render health checks
-app = Flask(__name__)
+flask_app = Flask(__name__)
 
-@app.route('/')
-@app.route('/health')
+@flask_app.route('/')
+@flask_app.route('/health')
 def health():
-    return "OK", 200
+    return "Bot is running!", 200
 
 # Bot Configuration
 TOKEN = os.environ.get("BOT_TOKEN")
@@ -186,9 +186,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Use /start to see available commands."
     )
 
-# ========== FIXED MAIN FUNCTION FOR PYTHON 3.14 ==========
-def main():
-    """Start the bot with proper asyncio handling for Python 3.14"""
+async def run_bot():
+    """Initialize and run the Telegram bot"""
     # Create application
     application = Application.builder().token(TOKEN).build()
     
@@ -201,39 +200,38 @@ def main():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     application.add_handler(CallbackQueryHandler(handle_callback))
     
-    # IMPORTANT: Use asyncio.run() with a new event loop for Python 3.14
-    async def run_bot():
-        # Initialize the application
-        await application.initialize()
-        await application.start()
-        
-        # Start polling
-        await application.updater.start_polling()
-        
-        # Keep the bot running
-        try:
-            while True:
-                await asyncio.sleep(3600)  # Sleep for an hour
-        except asyncio.CancelledError:
-            pass
-        finally:
-            await application.updater.stop()
-            await application.stop()
-            await application.shutdown()
+    # Start the bot with polling
+    print("🤖 Starting Telegram bot...")
+    await application.initialize()
+    await application.start()
+    await application.updater.start_polling()
     
-    # Run the async function
-    asyncio.run(run_bot())
+    print("✅ Bot is running and waiting for messages!")
+    
+    # Keep the bot running
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    except asyncio.CancelledError:
+        print("Bot shutting down...")
+    finally:
+        await application.updater.stop()
+        await application.stop()
+        await application.shutdown()
+
+def run_flask():
+    """Run Flask server for Render health checks"""
+    port = int(os.environ.get("PORT", 10000))
+    print(f"🌐 Starting Flask server on port {port}...")
+    flask_app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
 
 if __name__ == "__main__":
-    # Start Flask in a separate thread for health checks
-    from threading import Thread
-    
-    def run_flask():
-        port = int(os.environ.get("PORT", 5000))
-        app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
-    
+    # Start Flask in a separate thread
     flask_thread = Thread(target=run_flask, daemon=True)
     flask_thread.start()
     
-    # Start the bot
-    main()
+    # Run the bot in the main thread
+    try:
+        asyncio.run(run_bot())
+    except KeyboardInterrupt:
+        print("Bot stopped by user")

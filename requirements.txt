@@ -1,0 +1,4 @@
+python-telegram-bot==20.7
+Pillow==10.1.0
+img2pdf==0.4.4
+Flask==3.0.0
